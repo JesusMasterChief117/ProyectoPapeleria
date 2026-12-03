@@ -5,8 +5,10 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.layout.ColumnConstraints;
+import javafx.scene.layout.GridPane;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
-import javafx.scene.layout.TilePane;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.SVGPath;
@@ -22,21 +24,29 @@ import java.util.function.Consumer;
 /**
  * Grilla responsiva de productos ({@code CatalogGrid}) para la sección central/derecha del POS.
  *
- * <p>Extiende {@link ScrollPane} e integra un {@link TilePane} responsivo que recalcula el ancho
- * óptimo de columna según el viewport disponible, manteniendo márgenes de respiración para que
- * la sombra ({@code DropShadow}) de cada {@link ProductCardNode} nunca se recorte.</p>
+ * <p>Extiende {@link ScrollPane} e integra un {@link GridPane} con columnas de igual ancho cuyo
+ * número se recalcula según el viewport disponible. A diferencia de una grilla de celdas de alto
+ * fijo, cada fila toma la altura que necesita el texto de sus {@link ProductCardNode}, de modo que
+ * las tarjetas se ajustan a su contenido sin recortar nombres ni descripciones.</p>
  */
 public class CatalogGrid extends ScrollPane {
 
-    private static final double HGAP = 16.0;
-    private static final double VGAP = 16.0;
-    private static final double MIN_TILE_WIDTH = 196.0;
-    private static final double TILE_HEIGHT = 174.0;
-    private static final Insets GRID_PADDING = new Insets(8.0, 12.0, 22.0, 8.0);
+    // ===== ESPACIO entre tarjetas =====
+    private static final double HGAP = 24.0;   // Espacio horizontal (entre columnas)
+    private static final double VGAP = 24.0;   // Espacio vertical (entre filas)
 
-    private final TilePane tilePane = new TilePane();
+    // ===== TAMAÑO: ancho mínimo de cada tarjeta (define cuántas columnas caben) =====
+    private static final double MIN_TILE_WIDTH = 240.0;
+
+    // Espacio alrededor de toda la cuadrícula (arriba, derecha, abajo, izquierda)
+    private static final Insets GRID_PADDING = new Insets(12.0, 16.0, 28.0, 12.0);
+
+    private final GridPane grid = new GridPane();
     private final VBox emptyStatePane;
     private final Map<String, ProductCardNode> cardCache = new HashMap<>();
+
+    private List<ProductCardNode> visibleCards = List.of();
+    private int columns = 3;
 
     public CatalogGrid() {
         getStyleClass().add("catalog-grid-scroll");
@@ -45,20 +55,18 @@ public class CatalogGrid extends ScrollPane {
         setVbarPolicy(ScrollBarPolicy.AS_NEEDED);
         setPannable(false);
 
-        tilePane.getStyleClass().add("catalog-tile-pane");
-        tilePane.setHgap(HGAP);
-        tilePane.setVgap(VGAP);
-        tilePane.setPadding(GRID_PADDING);
-        tilePane.setTileAlignment(Pos.TOP_LEFT);
-        tilePane.setAlignment(Pos.TOP_LEFT);
-        tilePane.setPrefTileWidth(212.0);
-        tilePane.setPrefTileHeight(TILE_HEIGHT);
+        grid.getStyleClass().add("catalog-tile-pane");
+        grid.setHgap(HGAP);
+        grid.setVgap(VGAP);
+        grid.setPadding(GRID_PADDING);
+        grid.setAlignment(Pos.TOP_LEFT);
+        grid.setMaxWidth(Double.MAX_VALUE);
 
         emptyStatePane = buildEmptySearchState();
 
-        setContent(tilePane);
+        setContent(grid);
 
-        // Responsividad: ajusta el ancho de cada celda del TilePane según el ancho real del viewport
+        // Responsividad: recalcula el número de columnas según el ancho real del viewport
         viewportBoundsProperty().addListener((obs, oldBounds, newBounds) -> {
             if (newBounds != null && newBounds.getWidth() > 0) {
                 updateResponsiveColumns(newBounds.getWidth());
@@ -70,46 +78,72 @@ public class CatalogGrid extends ScrollPane {
      * Pobla la grilla con instancias de {@link ProductCardNode}.
      *
      * @param products       lista de productos filtrados a mostrar
-     * @param onProductAdded callback invocado al pulsar una tarjeta o su botón circular {@code (+)}
+     * @param onProductAdded callback invocado al pulsar una tarjeta
      */
     public void setProducts(List<Product> products, Consumer<Product> onProductAdded) {
         if (products == null || products.isEmpty()) {
-            tilePane.getChildren().clear();
+            visibleCards = List.of();
+            grid.getChildren().clear();
             setFitToHeight(true);
             setContent(emptyStatePane);
             return;
         }
 
         setFitToHeight(false);
-        if (getContent() != tilePane) {
-            setContent(tilePane);
+        if (getContent() != grid) {
+            setContent(grid);
         }
 
-        List<ProductCardNode> visibleCards = new ArrayList<>(products.size());
+        List<ProductCardNode> cards = new ArrayList<>(products.size());
         for (Product product : products) {
             ProductCardNode cardNode = cardCache.computeIfAbsent(
                     product.id(),
                     id -> new ProductCardNode(product, onProductAdded)
             );
             cardNode.setOnAdd(onProductAdded);
-            visibleCards.add(cardNode);
+            cards.add(cardNode);
         }
-        tilePane.getChildren().setAll(visibleCards);
+        visibleCards = cards;
 
         if (getViewportBounds() != null && getViewportBounds().getWidth() > 0) {
-            updateResponsiveColumns(getViewportBounds().getWidth());
+            columns = computeColumns(getViewportBounds().getWidth());
         }
+        layoutCards();
+    }
+
+    private int computeColumns(double viewportWidth) {
+        double horizontalInsets = GRID_PADDING.getLeft() + GRID_PADDING.getRight();
+        double usableWidth = Math.max(MIN_TILE_WIDTH, viewportWidth - horizontalInsets - 4.0);
+        return Math.max(1, (int) Math.floor((usableWidth + HGAP) / (MIN_TILE_WIDTH + HGAP)));
     }
 
     private void updateResponsiveColumns(double viewportWidth) {
-        double horizontalInsets = GRID_PADDING.getLeft() + GRID_PADDING.getRight();
-        double usableWidth = Math.max(MIN_TILE_WIDTH, viewportWidth - horizontalInsets - 4.0);
+        int newColumns = computeColumns(viewportWidth);
+        if (newColumns != columns) {
+            columns = newColumns;
+            layoutCards();
+        }
+    }
 
-        int columns = Math.max(1, (int) Math.floor((usableWidth + HGAP) / (MIN_TILE_WIDTH + HGAP)));
-        double computedTileWidth = Math.floor((usableWidth - (columns - 1) * HGAP) / columns);
+    /** Reparte las tarjetas visibles en {@code columns} columnas iguales; el alto de cada fila lo da el texto. */
+    private void layoutCards() {
+        grid.getChildren().clear();
+        grid.getColumnConstraints().clear();
 
-        tilePane.setPrefColumns(columns);
-        tilePane.setPrefTileWidth(Math.max(MIN_TILE_WIDTH, computedTileWidth));
+        for (int c = 0; c < columns; c++) {
+            ColumnConstraints constraints = new ColumnConstraints();
+            constraints.setPercentWidth(100.0 / columns);
+            constraints.setHgrow(Priority.ALWAYS);
+            constraints.setFillWidth(true);
+            grid.getColumnConstraints().add(constraints);
+        }
+
+        for (int i = 0; i < visibleCards.size(); i++) {
+            ProductCardNode card = visibleCards.get(i);
+            GridPane.setFillWidth(card, true);
+            GridPane.setFillHeight(card, true);
+            grid.add(card, i % columns, i / columns);
+        }
     }
 
     private VBox buildEmptySearchState() {
@@ -144,7 +178,7 @@ public class CatalogGrid extends ScrollPane {
         return box;
     }
 
-    public TilePane getTilePane() {
-        return tilePane;
+    public GridPane getGridPane() {
+        return grid;
     }
 }

@@ -5,7 +5,6 @@ package com.paperstation.pos.model;
  */
 public enum Category {
     TODOS("Todos"),
-    DESTACADOS("Destacados"),
     PAPELERIA("Papelería"),
     CIBERCAFE("Cibercafé"),
     ESCOLAR("Escolar y Papelería"),

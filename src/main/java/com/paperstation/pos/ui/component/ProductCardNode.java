@@ -3,13 +3,10 @@ package com.paperstation.pos.ui.component;
 import com.paperstation.pos.model.Category;
 import com.paperstation.pos.model.Product;
 import com.paperstation.pos.service.ReceiptFormatter;
-import javafx.animation.ScaleTransition;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Cursor;
-import javafx.scene.control.Button;
 import javafx.scene.control.Label;
-import javafx.scene.control.Tooltip;
 import javafx.scene.effect.BlurType;
 import javafx.scene.effect.DropShadow;
 import javafx.scene.layout.HBox;
@@ -21,7 +18,6 @@ import javafx.scene.paint.Color;
 import javafx.scene.shape.SVGPath;
 import javafx.scene.shape.StrokeLineCap;
 import javafx.scene.shape.StrokeLineJoin;
-import javafx.util.Duration;
 
 import java.util.Locale;
 import java.util.Objects;
@@ -37,14 +33,15 @@ import java.util.function.Consumer;
  *       profundidad real sin ensuciar el lienzo.</li>
  *   <li>Jerarquía tipográfica clara: título en negrita, subtítulo descriptivo respirable
  *       y precio tabular alineado en la base.</li>
- *   <li>Botón circular oscuro {@code (+)} en la esquina inferior derecha con respuesta táctil
- *       a estados {@code hover} y {@code pressed}.</li>
+ *   <li>Toda la tarjeta es clicable: al pulsarla en cualquier punto se agrega el producto.</li>
  * </ul>
  */
 public class ProductCardNode extends VBox {
 
+    // El alto de la tarjeta NO es fijo: se ajusta al texto (nombre y descripción con salto de línea).
+    // El espacio entre tarjetas se cambia en CatalogGrid: HGAP / VGAP.
+
     private final Product product;
-    private final Button btnAdd;
     private Consumer<Product> actionHandler;
 
     // Sombras calibradas compartidas (reposo, elevación en hover y compresión en press)
@@ -82,11 +79,10 @@ public class ProductCardNode extends VBox {
         getStyleClass().add("product-card-node");
         setPadding(new Insets(16.0, 16.0, 14.0, 16.0));
         setSpacing(8.0);
-        setPrefWidth(212.0);
-        setMinWidth(188.0);
+        setPrefWidth(240.0);
+        setMinWidth(0.0);
         setMaxWidth(Double.MAX_VALUE);
-        setPrefHeight(172.0);
-        setMinHeight(168.0);
+        setMaxHeight(Double.MAX_VALUE); // llena la fila de la grilla: las tarjetas de una misma fila quedan parejas
         setCursor(Cursor.HAND);
         setEffect(RESTING_SHADOW);
 
@@ -100,22 +96,25 @@ public class ProductCardNode extends VBox {
         Label lblName = new Label(product.name());
         lblName.getStyleClass().add("product-card-title");
         lblName.setWrapText(true);
-        lblName.setMinHeight(38.0);
-        lblName.setMaxHeight(42.0);
+        lblName.setMaxWidth(Double.MAX_VALUE);
+        lblName.setMinHeight(Region.USE_PREF_SIZE); // nunca recorta el nombre con «...»
 
         Label lblSubtitle = new Label(product.description());
         lblSubtitle.getStyleClass().add("product-card-subtitle");
         lblSubtitle.setWrapText(true);
-        lblSubtitle.setMinHeight(30.0);
-        lblSubtitle.setMaxHeight(34.0);
+        lblSubtitle.setMaxWidth(Double.MAX_VALUE);
+        lblSubtitle.setMinHeight(Region.USE_PREF_SIZE);
 
-        textBlock.getChildren().addAll(lblName, lblSubtitle);
+        textBlock.getChildren().add(lblName);
+        if (!product.description().isBlank()) {
+            textBlock.getChildren().add(lblSubtitle);
+        }
 
         // Espaciador elástico para anclar el pie de tarjeta de forma uniforme
         Region verticalSpacer = new Region();
         VBox.setVgrow(verticalSpacer, Priority.ALWAYS);
 
-        // 3. Pie de tarjeta: Precio + Botón circular oscuro (+) en esquina inferior derecha
+        // 3. Pie de tarjeta: Precio
         HBox footerRow = new HBox(10.0);
         footerRow.setAlignment(Pos.BOTTOM_LEFT);
         footerRow.setPadding(new Insets(4.0, 0, 0, 0));
@@ -123,19 +122,14 @@ public class ProductCardNode extends VBox {
         Label lblPrice = new Label(ReceiptFormatter.formatCurrency(product.price()));
         lblPrice.getStyleClass().add("product-card-price");
 
-        Region footerSpacer = new Region();
-        HBox.setHgrow(footerSpacer, Priority.ALWAYS);
-
-        this.btnAdd = buildCircularAddButton();
-
-        footerRow.getChildren().addAll(lblPrice, footerSpacer, btnAdd);
+        footerRow.getChildren().add(lblPrice);
 
         getChildren().addAll(topRow, textBlock, verticalSpacer, footerRow);
 
         setupInteractions();
     }
 
-    /** Actualiza el callback invocado al pulsar la tarjeta o su botón de agregar. */
+    /** Actualiza el callback invocado al pulsar la tarjeta. */
     public void setOnAdd(Consumer<Product> onAdd) {
         this.actionHandler = onAdd != null ? onAdd : p -> {};
     }
@@ -182,45 +176,6 @@ public class ProductCardNode extends VBox {
         return badge;
     }
 
-    private Button buildCircularAddButton() {
-        SVGPath plusGlyph = new SVGPath();
-        plusGlyph.setContent("M12 6v12M6 12h12");
-        plusGlyph.setFill(Color.TRANSPARENT);
-        plusGlyph.setStroke(Color.WHITE);
-        plusGlyph.setStrokeWidth(2.2);
-        plusGlyph.setStrokeLineCap(StrokeLineCap.ROUND);
-        plusGlyph.setScaleX(0.85);
-        plusGlyph.setScaleY(0.85);
-
-        Button button = new Button();
-        button.setGraphic(plusGlyph);
-        button.getStyleClass().add("product-card-add-btn");
-        button.setPrefSize(34.0, 34.0);
-        button.setMinSize(34.0, 34.0);
-        button.setMaxSize(34.0, 34.0);
-        button.setFocusTraversable(false);
-        Tooltip.install(button, new Tooltip("Agregar " + product.name()));
-
-        // Micro-interacción en hover y pressed sobre el botón circular (+)
-        button.setOnMouseEntered(e -> animateButtonScale(button, 1.08));
-        button.setOnMouseExited(e -> animateButtonScale(button, 1.0));
-        button.setOnMousePressed(e -> {
-            animateButtonScale(button, 0.92);
-            e.consume();
-        });
-        button.setOnMouseReleased(e -> {
-            animateButtonScale(button, button.isHover() ? 1.08 : 1.0);
-            e.consume();
-        });
-
-        button.setOnAction(e -> {
-            actionHandler.accept(product);
-            e.consume();
-        });
-
-        return button;
-    }
-
     private void setupInteractions() {
         setOnMouseEntered(e -> setEffect(HOVER_SHADOW));
         setOnMouseExited(e -> {
@@ -230,21 +185,12 @@ public class ProductCardNode extends VBox {
         setOnMousePressed(e -> {
             setEffect(PRESSED_SHADOW);
             setTranslateY(1.0);
-            animateButtonScale(btnAdd, 0.93);
         });
         setOnMouseReleased(e -> {
             setEffect(isHover() ? HOVER_SHADOW : RESTING_SHADOW);
             setTranslateY(0.0);
-            animateButtonScale(btnAdd, 1.0);
         });
         setOnMouseClicked(e -> actionHandler.accept(product));
-    }
-
-    private void animateButtonScale(Button target, double scale) {
-        ScaleTransition st = new ScaleTransition(Duration.millis(110), target);
-        st.setToX(scale);
-        st.setToY(scale);
-        st.play();
     }
 
     private String resolveSvgPath(String iconName) {
@@ -268,9 +214,5 @@ public class ProductCardNode extends VBox {
 
     public Product getProduct() {
         return product;
-    }
-
-    public Button getBtnAdd() {
-        return btnAdd;
     }
 }

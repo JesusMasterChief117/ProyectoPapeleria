@@ -78,6 +78,11 @@ public final class CartService {
     private final ObservableList<CartItem> readOnlyItems =
             FXCollections.unmodifiableObservableList(items);
 
+    /** Ventas cobradas en esta sesión (la más reciente primero). */
+    private final ObservableList<Order> orderHistory = FXCollections.observableArrayList();
+    private final ObservableList<Order> readOnlyOrderHistory =
+            FXCollections.unmodifiableObservableList(orderHistory);
+
     private final ReadOnlyObjectWrapper<DiscountPolicy> discountPolicy =
             new ReadOnlyObjectWrapper<>(this, "discountPolicy", DiscountPolicy.none());
 
@@ -97,8 +102,12 @@ public final class CartService {
 
     // ---------------------------------------------------------------- estado de orden en espera
 
-    private record ParkedCartSnapshot(List<OrderItem> items, DiscountPolicy discountPolicy) {}
-    private ParkedCartSnapshot parkedCart;
+    /** Ventas en espera (puede haber varias), en orden de llegada. */
+    private final ObservableList<ParkedOrder> parkedOrders = FXCollections.observableArrayList();
+    private final ObservableList<ParkedOrder> readOnlyParkedOrders =
+            FXCollections.unmodifiableObservableList(parkedOrders);
+    private final ReadOnlyIntegerWrapper parkedCount = new ReadOnlyIntegerWrapper(this, "parkedCount", 0);
+    private int parkedSequence = 0;
 
     // ---------------------------------------------------------------- infraestructura
 
@@ -258,40 +267,65 @@ public final class CartService {
     }
 
     /**
-     * Estaciona (pone en espera) la orden actual junto con su política de descuento
-     * y limpia el carrito activo.
+     * Pone en espera la venta actual (con su política de descuento) y vacía el carrito para poder
+     * atender a otro cliente. Pueden coexistir varias ventas en espera.
      *
-     * @return número de partidas estacionadas, o {@code 0} si el carrito estaba vacío
+     * @return número de partidas puestas en espera, o {@code 0} si el carrito estaba vacío
      */
     public int parkCurrentOrder() {
         if (items.isEmpty()) {
             return 0;
         }
         List<OrderItem> snapshot = items.stream().map(OrderItem::from).toList();
-        parkedCart = new ParkedCartSnapshot(snapshot, discountPolicy.get());
-        hasParkedOrder.set(true);
+        parkedSequence++;
+        parkedOrders.add(new ParkedOrder(
+                parkedSequence, LocalDateTime.now(clock), snapshot, discountPolicy.get(), getTotals()));
+        syncParkedState();
         clearCart();
         return snapshot.size();
     }
 
     /**
-     * Recupera la orden en espera hacia el carrito activo, restaurando también su descuento.
+     * Recupera una venta en espera hacia el carrito activo, restaurando también su descuento.
+     * Solo es posible con el carrito vacío, para no mezclar ni perder la venta en curso.
      *
-     * @return {@code true} si existía una orden en espera y fue restaurada
+     * @return {@code true} si la venta existía y fue restaurada
      */
-    public boolean restoreParkedOrder() {
-        if (parkedCart == null || parkedCart.items().isEmpty()) {
+    public boolean restoreParkedOrder(ParkedOrder order) {
+        if (order == null || !items.isEmpty() || !parkedOrders.contains(order)) {
             return false;
         }
-        ParkedCartSnapshot snapshot = parkedCart;
-        parkedCart = null;
-        hasParkedOrder.set(false);
+        parkedOrders.remove(order);
+        syncParkedState();
 
-        for (OrderItem item : snapshot.items()) {
+        for (OrderItem item : order.items()) {
             addProduct(item.product(), item.quantity());
         }
-        applyDiscount(snapshot.discountPolicy());
+        applyDiscount(order.discountPolicy());
         return true;
+    }
+
+    /** Recupera la venta en espera más antigua (conveniencia). */
+    public boolean restoreParkedOrder() {
+        return !parkedOrders.isEmpty() && restoreParkedOrder(parkedOrders.get(0));
+    }
+
+    /**
+     * Elimina definitivamente una venta en espera (el cliente ya no regresó).
+     *
+     * @return {@code true} si existía y fue eliminada
+     */
+    public boolean discardParkedOrder(ParkedOrder order) {
+        boolean removed = parkedOrders.remove(order);
+        if (removed) {
+            syncParkedState();
+        }
+        return removed;
+    }
+
+    private void syncParkedState() {
+        parkedCount.set(parkedOrders.size());
+        hasParkedOrder.set(!parkedOrders.isEmpty());
     }
 
     /**
@@ -309,12 +343,27 @@ public final class CartService {
         Order order = new Order(orderIdGenerator.get(), cashierName, LocalDateTime.now(clock), snapshot, frozenTotals);
         clearCart();
         currentOrderSequence.set(currentOrderSequence.get() + 1);
+        orderHistory.add(0, order);
         return order;
     }
 
     // ================================================================ consultas
 
     /** Vista observable de <strong>solo lectura</strong> del carrito (enlazable a un TableView). */
+    /** Historial de ventas cobradas en esta sesión, la más reciente primero (lista de solo lectura). */
+    public ObservableList<Order> getOrderHistory() {
+        return readOnlyOrderHistory;
+    }
+
+    /**
+     * Carga ventas guardadas anteriormente (la más reciente primero) al arrancar la app.
+     * No toca el carrito ni la secuencia de órdenes.
+     */
+    public void loadHistory(List<Order> previousOrders) {
+        Objects.requireNonNull(previousOrders, "previousOrders");
+        orderHistory.addAll(previousOrders);
+    }
+
     public ObservableList<CartItem> getItems() {
         return readOnlyItems;
     }
@@ -363,6 +412,17 @@ public final class CartService {
     public ReadOnlyBooleanProperty emptyProperty() {
         return empty.getReadOnlyProperty();
     }
+
+    /** Ventas en espera, en orden de llegada (lista de solo lectura). */
+    public ObservableList<ParkedOrder> getParkedOrders() {
+        return readOnlyParkedOrders;
+    }
+
+    public ReadOnlyIntegerProperty parkedCountProperty() {
+        return parkedCount.getReadOnlyProperty();
+    }
+
+    public int getParkedCount() { return parkedCount.get(); }
 
     public ReadOnlyBooleanProperty hasParkedOrderProperty() {
         return hasParkedOrder.getReadOnlyProperty();

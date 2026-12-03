@@ -9,13 +9,11 @@ import com.paperstation.pos.service.ReceiptFormatter;
 import javafx.animation.Animation;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
-import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.value.ChangeListener;
 import javafx.collections.ListChangeListener;
-import javafx.concurrent.Task;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.*;
@@ -24,14 +22,14 @@ import javafx.scene.paint.Color;
 import javafx.scene.shape.SVGPath;
 import javafx.scene.shape.StrokeLineCap;
 import javafx.scene.shape.StrokeLineJoin;
+import javafx.scene.text.Font;
+import javafx.stage.Window;
 import javafx.util.Duration;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 /**
@@ -49,7 +47,6 @@ public class CheckoutPanel extends VBox {
             DateTimeFormatter.ofPattern("dd MMM yyyy · HH:mm", Locale.of("es", "MX"));
 
     private final ReceiptFormatter receiptFormatter = new ReceiptFormatter();
-    private final ExecutorService asyncExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     private CartService cartService;
     private Timeline headerClock;
@@ -77,16 +74,13 @@ public class CheckoutPanel extends VBox {
     private final Button btnCancel = new Button("Cancelar");
     private final Button btnHold = new Button("Espera");
     private final Button btnDiscount = new Button("Descuento");
-    private final Button btnTicket = new Button("Ticket");
     private final Button btnCharge = new Button("Cobrar");
 
     // Listeners almacenados como referencias para desregistrarlos limpiamente y evitar fugas de memoria
     private final ChangeListener<CartTotals> totalsListener = (obs, oldVal, newVal) -> refreshSummaryState();
     private final ListChangeListener<CartItem> itemsListener = change -> refreshSummaryState();
-    private final ChangeListener<Boolean> parkedOrderListener = (obs, oldVal, hasParked) -> {
-        btnHold.setText(Boolean.TRUE.equals(hasParked) ? "Recuperar" : "Espera");
-        refreshSummaryState();
-    };
+    private final ChangeListener<Boolean> parkedOrderListener = (obs, oldVal, hasParked) -> refreshSummaryState();
+    private final ChangeListener<Number> parkedCountListener = (obs, oldVal, newVal) -> refreshSummaryState();
     private final ChangeListener<Number> orderSequenceListener = (obs, oldVal, newVal) -> updateOrderNumberLabel();
 
     private Consumer<String> statusConsumer = msg -> {};
@@ -417,30 +411,27 @@ public class CheckoutPanel extends VBox {
         return row;
     }
 
-    private HBox buildActionsBar() {
-        HBox bar = new HBox(8.0);
-        bar.setAlignment(Pos.CENTER_LEFT);
-        bar.getStyleClass().add("checkout-actions-bar");
+   private HBox buildActionsBar() {
+    HBox bar = new HBox(8.0);
+    bar.setAlignment(Pos.CENTER_LEFT);
+    bar.getStyleClass().add("checkout-actions-bar");
 
-        btnCancel.getStyleClass().addAll("pos-action-btn", "pos-btn-cancel");
-        btnHold.getStyleClass().addAll("pos-action-btn", "pos-btn-utility");
-        btnDiscount.getStyleClass().addAll("pos-action-btn", "pos-btn-utility");
-        btnTicket.getStyleClass().addAll("pos-action-btn", "pos-btn-utility");
-        btnCharge.getStyleClass().addAll("pos-action-btn", "pos-btn-charge");
+    btnCancel.getStyleClass().addAll("pos-action-btn", "pos-btn-cancel");
+    btnHold.getStyleClass().addAll("pos-action-btn", "pos-btn-utility");
+    btnDiscount.getStyleClass().addAll("pos-action-btn", "pos-btn-utility");
+    btnCharge.getStyleClass().addAll("pos-action-btn", "pos-btn-charge");
 
-        HBox.setHgrow(btnCharge, Priority.ALWAYS);
-        btnCharge.setMaxWidth(Double.MAX_VALUE);
+    HBox.setHgrow(btnCharge, Priority.ALWAYS);
+    btnCharge.setMaxWidth(Double.MAX_VALUE);
 
-        btnCancel.setOnAction(e -> handleCancelAction());
-        btnHold.setOnAction(e -> handleHoldAction());
-        btnDiscount.setOnAction(e -> handleDiscountAction());
-        btnTicket.setOnAction(e -> handleTicketPreviewAction());
-        btnCharge.setOnAction(e -> handleChargeAction());
+    btnCancel.setOnAction(e -> handleCancelAction());
+    btnHold.setOnAction(e -> handleHoldAction());
+    btnDiscount.setOnAction(e -> handleDiscountAction());
+    btnCharge.setOnAction(e -> handleChargeAction());
 
-        bar.getChildren().addAll(btnCancel, btnHold, btnDiscount, btnTicket, btnCharge);
-        return bar;
-    }
-
+    bar.getChildren().addAll(btnCancel, btnHold, btnDiscount, btnCharge);
+    return bar;
+}
     /**
      * Enlaza el panel reactivamente a la instancia de {@link CartService},
      * desregistrando previamente cualquier listener anterior para evitar fugas de memoria.
@@ -455,9 +446,9 @@ public class CheckoutPanel extends VBox {
         cartService.totalsProperty().addListener(totalsListener);
         cartService.getItems().addListener(itemsListener);
         cartService.hasParkedOrderProperty().addListener(parkedOrderListener);
+        cartService.parkedCountProperty().addListener(parkedCountListener);
         cartService.currentOrderSequenceProperty().addListener(orderSequenceListener);
 
-        btnHold.setText(cartService.hasParkedOrder() ? "Recuperar" : "Espera");
         updateOrderNumberLabel();
         refreshSummaryState();
     }
@@ -467,6 +458,7 @@ public class CheckoutPanel extends VBox {
             this.cartService.totalsProperty().removeListener(totalsListener);
             this.cartService.getItems().removeListener(itemsListener);
             this.cartService.hasParkedOrderProperty().removeListener(parkedOrderListener);
+            this.cartService.parkedCountProperty().removeListener(parkedCountListener);
             this.cartService.currentOrderSequenceProperty().removeListener(orderSequenceListener);
         }
     }
@@ -496,9 +488,19 @@ public class CheckoutPanel extends VBox {
         boolean empty = cartService.isEmpty();
         btnCancel.setDisable(empty);
         btnDiscount.setDisable(empty);
-        btnTicket.setDisable(empty);
         btnCharge.setDisable(empty);
-        btnHold.setDisable(empty && !cartService.hasParkedOrder());
+        updateHoldButton(empty);
+    }
+
+    /**
+     * Con venta en curso, el botón pone la cuenta en espera; con el carrito vacío y cuentas guardadas,
+     * abre la lista para recuperarlas o eliminarlas. El contador muestra cuántas hay en espera.
+     */
+    private void updateHoldButton(boolean cartEmpty) {
+        int parked = cartService.getParkedCount();
+        String suffix = parked > 0 ? " (" + parked + ")" : "";
+        btnHold.setText((cartEmpty && parked > 0 ? "Recuperar" : "Espera") + suffix);
+        btnHold.setDisable(cartEmpty && parked == 0);
     }
 
     public void handleCancelAction() {
@@ -525,16 +527,12 @@ public class CheckoutPanel extends VBox {
     public void handleHoldAction() {
         if (cartService == null) return;
 
-        try {
-            if (!cartService.isEmpty()) {
-                int parkedCount = cartService.parkCurrentOrder();
-                statusConsumer.accept("Orden puesta en espera (" + parkedCount + " partidas).");
-            } else if (cartService.hasParkedOrder()) {
-                cartService.restoreParkedOrder();
-                statusConsumer.accept("Orden en espera recuperada con su descuento.");
-            }
-        } catch (IllegalArgumentException ex) {
-            statusConsumer.accept("Error al recuperar orden en espera: " + ex.getMessage());
+        if (!cartService.isEmpty()) {
+            int lines = cartService.parkCurrentOrder();
+            statusConsumer.accept("Venta puesta en espera (" + lines + (lines == 1 ? " partida" : " partidas")
+                    + "). Cuentas en espera: " + cartService.getParkedCount() + ".");
+        } else if (cartService.hasParkedOrder()) {
+            ParkedOrdersDialog.show(ownerWindow(), cartService, statusConsumer);
         }
         afterActionFocusCallback.run();
     }
@@ -558,67 +556,30 @@ public class CheckoutPanel extends VBox {
         });
     }
 
-    public void handleTicketPreviewAction() {
-        if (cartService == null || cartService.getItems().isEmpty()) return;
-
-        String registerId = lblRegisterId.getText();
-        String orderNumberText = lblOrderNumber.getText();
-        LocalDateTime now = LocalDateTime.now();
-        var itemsSnapshot = cartService.getItems().stream().toList();
-        CartTotals totalsSnapshot = cartService.getTotals();
-
-        Task<String> previewTask = new Task<>() {
-            @Override
-            protected String call() {
-                return receiptFormatter.formatPreTicket(registerId, orderNumberText, now, itemsSnapshot, totalsSnapshot);
-            }
-        };
-
-        previewTask.setOnSucceeded(e -> Platform.runLater(() -> {
-            Alert ticketDialog = new Alert(Alert.AlertType.INFORMATION);
-            ticketDialog.setTitle("Vista Previa de Ticket");
-            ticketDialog.setHeaderText("Pre-ticket · " + orderNumberText);
-            ticketDialog.setContentText(previewTask.getValue());
-            ticketDialog.showAndWait();
-            afterActionFocusCallback.run();
-        }));
-
-        previewTask.setOnFailed(e -> Platform.runLater(() ->
-                statusConsumer.accept("Error al generar vista previa del ticket.")));
-
-        asyncExecutor.submit(previewTask);
-    }
-
     public void handleChargeAction() {
         if (cartService == null || cartService.getItems().isEmpty()) return;
 
         int currentOrder = cartService.getCurrentOrderSequence();
         Order order = cartService.checkout(cashierName);
         String chargedAmount = ReceiptFormatter.formatCurrency(order.total());
-        String registerId = lblRegisterId.getText();
+        String orderLabel = String.format("%05d", currentOrder);
 
-        Task<String> receiptTask = new Task<>() {
-            @Override
-            protected String call() {
-                return receiptFormatter.formatOrderReceipt(registerId, order);
-            }
-        };
+        String receipt;
+        try {
+            receipt = receiptFormatter.formatOrderReceipt(lblRegisterId.getText(), order);
+        } catch (RuntimeException ex) {
+            // La venta ya se registró: ante un fallo de formato, al menos mostrar folio y total.
+            receipt = "Folio: " + order.orderId() + "\nTOTAL: " + chargedAmount;
+        }
 
-        receiptTask.setOnSucceeded(e -> Platform.runLater(() -> {
-            Alert alert = new Alert(Alert.AlertType.INFORMATION);
-            alert.setTitle("Cobro Registrado");
-            alert.setHeaderText("Orden #" + String.format("%05d", currentOrder) + " cobrada exitosamente");
-            alert.setContentText("Folio: " + order.orderId() + "\nImporte total recibido: " + chargedAmount);
-            alert.showAndWait();
+        ReceiptDialog.showOrder(ownerWindow(), lblRegisterId.getText(), orderLabel, order, receipt);
+        statusConsumer.accept("Venta #" + orderLabel + " finalizada (" + chargedAmount + ").");
+        afterActionFocusCallback.run();
+    }
 
-            statusConsumer.accept("Venta #" + String.format("%05d", currentOrder) + " finalizada (" + chargedAmount + ").");
-            afterActionFocusCallback.run();
-        }));
-
-        receiptTask.setOnFailed(e -> Platform.runLater(() ->
-                statusConsumer.accept("Error al procesar recibo de cobro.")));
-
-        asyncExecutor.submit(receiptTask);
+    /** Ventana propietaria de los diálogos de ticket (puede ser {@code null} si el panel aún no está en escena). */
+    private Window ownerWindow() {
+        return getScene() != null ? getScene().getWindow() : null;
     }
 
     private void updateOrderNumberLabel() {
@@ -636,14 +597,13 @@ public class CheckoutPanel extends VBox {
     }
 
     /**
-     * Libera recursos activos (reloj Timeline, listeners y executor asíncrono) al cerrar la vista.
+     * Libera recursos activos (reloj Timeline y listeners) al cerrar la vista.
      */
     public void dispose() {
         if (headerClock != null) {
             headerClock.stop();
         }
         unbindCurrentCartService();
-        asyncExecutor.shutdownNow();
     }
 
     private Region createHorizontalDivider() {

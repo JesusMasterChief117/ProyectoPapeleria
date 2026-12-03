@@ -58,7 +58,7 @@
                 <!-- 1. PANEL SUPERIOR (NAVEGACIÓN): Pestañas trapezoidales de alto contraste + Buscador redondeado -->
                 <VBox spacing="0.0" styleClass="catalog-nav-wrapper">
                     <HBox alignment="BOTTOM_LEFT" spacing="16.0" styleClass="catalog-top-nav">
-                        <!-- Barra de pestañas (Destacados, Papelería, Cibercafé) -->
+                        <!-- Barra de pestañas (Papelería, Cibercafé, Historial, Nuevo producto) -->
                         <HBox fx:id="categoryBar" alignment="BOTTOM_LEFT" spacing="6.0" styleClass="catalog-tab-bar" />
 
                         <Region HBox.hgrow="ALWAYS" />
@@ -87,8 +87,11 @@
                     <Region styleClass="catalog-tab-rail" />
                 </VBox>
 
-                <!-- 2. GRILLA DE PRODUCTOS (CatalogGrid: ScrollPane + TilePane responsivo + ProductCardNode) -->
-                <CatalogGrid fx:id="catalogGrid" VBox.vgrow="ALWAYS" />
+                <!-- 2. CONTENIDO DE LA PESTAÑA ACTIVA: grilla de productos (CatalogGrid) o, desde el
+                     controlador, el panel de Historial / el formulario de Nuevo producto -->
+                <StackPane fx:id="contentPane" VBox.vgrow="ALWAYS">
+                    <CatalogGrid fx:id="catalogGrid" />
+                </StackPane>
             </VBox>
         </HBox>
     </center>

@@ -1,0 +1,21 @@
+# Base de datos de PaperStation en un contenedor.
+# Uso:   docker compose up -d          (arranca y, la PRIMERA vez, carga el esquema y los datos)
+# Parar: docker compose stop
+# Borrar todo y empezar de cero: docker compose down -v
+services:
+  db:
+    image: postgres:16
+    container_name: papeleria-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: papeleria
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"        # si ya tienes PostgreSQL instalado, cambia a "5433:5432" y usa el puerto 5433 en db.url
+    volumes:
+      - papeleria-data:/var/lib/postgresql/data
+      - ./Proyecto_Papeleria_postgres.sql:/docker-entrypoint-initdb.d/01-esquema.sql:ro
+
+volumes:
+  papeleria-data:
